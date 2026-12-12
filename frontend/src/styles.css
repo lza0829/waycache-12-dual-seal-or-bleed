@@ -534,3 +534,57 @@ body {
     grid-template-columns: 1fr;
   }
 }
+
+.policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+  margin: 18px 0;
+}
+
+.policy-card {
+  background: var(--bg-card);
+  border: 1px solid var(--line-fine);
+  border-left: 4px solid var(--line-strong);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.policy-card.active {
+  border-left-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.policy-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.policy-code {
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  color: var(--ink-muted);
+  letter-spacing: 0.04em;
+}
+
+.policy-card h3 {
+  margin: 0;
+  font-size: 17px;
+  color: var(--ink-main);
+}
+
+.policy-card p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+}
+
+.policy-card button {
+  align-self: flex-start;
+  margin-top: 4px;
+}

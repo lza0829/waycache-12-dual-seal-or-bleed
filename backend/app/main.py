@@ -40,6 +40,10 @@ def _sanitize(payload: dict[str, Any]) -> dict[str, Any]:
         out["secondary_table"] = payload["secondary_table"]
     if payload.get("wave_tracks") is not None:
         out["wave_tracks"] = payload["wave_tracks"]
+    if payload.get("active_policy"):
+        out["active_policy"] = str(payload["active_policy"])
+    if payload.get("policy_choices") is not None:
+        out["policy_choices"] = payload["policy_choices"]
     return out
 
 
@@ -146,6 +150,34 @@ def api_synth_get():
 @app.post("/api/synth")
 def api_synth_run():
     return _sanitize(views.synth_view(force_run=True))
+
+
+@app.get("/api/isolate")
+def api_isolate_get(policy: str | None = Query(default=None)):
+    return _sanitize(views.isolate_view(force_run=False, active_policy=policy))
+
+
+@app.post("/api/isolate")
+def api_isolate_run(policy: str | None = Query(default=None)):
+    return _sanitize(views.isolate_view(force_run=True, active_policy=policy))
+
+
+@app.get("/api/policy")
+def api_policy_get():
+    return _sanitize(views.policy_view())
+
+
+@app.post("/api/policy")
+def api_policy_set(policy: str = Query(default="seal")):
+    views.policy.write_active(policy)
+    from harness import policy as policy_mod
+    payload = _sanitize(views.policy_view())
+    payload["policy_choices"] = [
+        {"key": key, "code": info["code"], "name": info["name"], "desc": info["desc"],
+         "active": key == policy_mod.read_active()}
+        for key, info in policy_mod.POLICIES.items()
+    ]
+    return payload
 
 
 @app.get("/api/verdict")

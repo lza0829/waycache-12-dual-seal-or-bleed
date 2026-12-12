@@ -46,7 +46,12 @@ module waycache_top (
     output wire [3:0]            dbg_state,
     output wire                  dbg_victim_way,
     output wire                  dbg_hit_way,
-    output wire [3:0]            dbg_byte_parity
+    output wire [3:0]            dbg_byte_parity,
+
+    // 旁听私有戳记钩只读观测：最近请求地址、操作与回填中途指示
+    output wire [`WC_ADDR_W-1:0] dbg_lat_addr,
+    output wire [1:0]            dbg_lat_op,
+    output wire                  dbg_in_refill
 );
     reg [3:0]            state;
     reg [1:0]            lat_op;
@@ -336,6 +341,10 @@ module waycache_top (
     assign dbg_state      = state;
     assign dbg_victim_way = lat_victim_way;
     assign dbg_hit_way    = hit_way;
+    assign dbg_lat_addr   = lat_addr;
+    assign dbg_lat_op     = lat_op;
+    assign dbg_in_refill  = (state == `WC_ST_REFILL_REQ) || (state == `WC_ST_REFILL_WAIT)
+                          || (state == `WC_ST_REFILL_DONE);
 
     line_checksum u_line_checksum (
         .clk          (clk),

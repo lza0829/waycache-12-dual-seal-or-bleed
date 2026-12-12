@@ -23,6 +23,19 @@ module tb_dual_isolation;
     reg [31:0] a_mem_rsp_rdata, b_mem_rsp_rdata;
     wire [15:0] a_cnt_miss, a_cnt_wb, b_cnt_miss, b_cnt_wb;
 
+    // 旁听私有戳记钩（干净无故障运行时口径保持既有规矩）
+    wire [15:0] a_stamp_live, a_gold_live, a_stamp_drop;
+    wire [15:0] b_stamp_live, b_gold_live, b_stamp_drop;
+    wire        a_bleed_state, b_bleed_state;
+    wire [1:0]  a_bleed_cause, b_bleed_cause;
+    wire [15:0] a_fault_seq, b_fault_seq;
+    wire [7:0]  a_stamp_digest, b_stamp_digest;
+    wire [7:0]  a_head_tag, b_head_tag;
+    wire [3:0]  a_head_set, b_head_set;
+    wire [7:0]  a_gold_digest, b_gold_digest;
+    wire        a_seal_hold, b_seal_hold;
+    wire        a_fault_alarm, b_fault_alarm;
+
     reg [31:0] mem_a [0:1023];
     reg [31:0] mem_b [0:1023];
     integer i;
@@ -31,6 +44,12 @@ module tb_dual_isolation;
     dual_bank_guard dut (
         .clk             (clk),
         .rst_n           (rst_n),
+        .iso_policy      (`WC_ISO_SEAL),
+        .a_fault_pulse   (1'b0),
+        .a_fault_ctx     (2'd0),
+        .b_fault_pulse   (1'b0),
+        .b_fault_ctx     (2'd0),
+        .fault_clear     (1'b0),
         .a_req_valid     (a_req_valid),
         .a_req_ready     (a_req_ready),
         .a_req_op        (a_req_op),
@@ -70,7 +89,35 @@ module tb_dual_isolation;
         .b_mem_rsp_rdata (b_mem_rsp_rdata),
         .b_mem_rsp_err   (1'b0),
         .b_cnt_miss      (b_cnt_miss),
-        .b_cnt_wb        (b_cnt_wb)
+        .b_cnt_wb        (b_cnt_wb),
+        .a_gold_en       (1'b0),
+        .a_gold_data     (32'd0),
+        .b_gold_en       (1'b0),
+        .b_gold_data     (32'd0),
+        .a_stamp_live    (a_stamp_live),
+        .a_gold_live     (a_gold_live),
+        .a_stamp_drop    (a_stamp_drop),
+        .a_bleed_state   (a_bleed_state),
+        .a_bleed_cause   (a_bleed_cause),
+        .a_fault_seq     (a_fault_seq),
+        .a_stamp_digest  (a_stamp_digest),
+        .a_head_tag      (a_head_tag),
+        .a_head_set      (a_head_set),
+        .a_gold_digest   (a_gold_digest),
+        .a_seal_hold     (a_seal_hold),
+        .a_fault_alarm   (a_fault_alarm),
+        .b_stamp_live    (b_stamp_live),
+        .b_gold_live     (b_gold_live),
+        .b_stamp_drop    (b_stamp_drop),
+        .b_bleed_state   (b_bleed_state),
+        .b_bleed_cause   (b_bleed_cause),
+        .b_fault_seq     (b_fault_seq),
+        .b_stamp_digest  (b_stamp_digest),
+        .b_head_tag      (b_head_tag),
+        .b_head_set      (b_head_set),
+        .b_gold_digest   (b_gold_digest),
+        .b_seal_hold     (b_seal_hold),
+        .b_fault_alarm   (b_fault_alarm)
     );
 
     initial clk = 1'b0;
@@ -152,8 +199,16 @@ module tb_dual_isolation;
         run_a(`WC_OP_READ,  14'h0010, 32'd0);
         if (a_rsp_rdata !== 32'hA1A1_0010 || a_cnt_wb < 16'd1) errors = errors + 1;
 
-        $display("SUMMARY a_miss=%0d a_wb=%0d b_miss=%0d b_wb=%0d errors=%0d",
-                 a_cnt_miss, a_cnt_wb, b_cnt_miss, b_cnt_wb, errors);
+        // 甲再读回最近写入的行，产生一笔命中戳记，使两侧台账均非空以供分离核对
+        run_a(`WC_OP_READ,  14'h0090, 32'd0);
+        // 戳记在响应拍之后一拍落入台账，等待台账落定再读观测口
+        repeat (2) @(posedge clk);
+
+        // 两侧旁听私有戳记条数与摘要必须各自独立可读，绝不混写成同一串
+        $display("SUMMARY a_miss=%0d a_wb=%0d b_miss=%0d b_wb=%0d a_stamp=%0d b_stamp=%0d a_digest=%0d b_digest=%0d errors=%0d",
+                 a_cnt_miss, a_cnt_wb, b_cnt_miss, b_cnt_wb,
+                 a_stamp_live, b_stamp_live, a_stamp_digest, b_stamp_digest, errors);
+        if (a_stamp_live == 16'd0 || b_stamp_live == 16'd0 || a_stamp_digest == b_stamp_digest) errors = errors + 1;
         if (errors == 0) begin
             $display("SIM_PASS dual_isolation");
         end else begin

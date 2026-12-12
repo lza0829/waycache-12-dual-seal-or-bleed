@@ -15,6 +15,7 @@ services:
       - ./harness:/app/harness
       - ./data/scenarios:/app/data/scenarios
       - ./configs:/app/configs
+      - ./policies:/app/policies
 
   web:
     build:

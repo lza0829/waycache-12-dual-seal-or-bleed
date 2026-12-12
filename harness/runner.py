@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -12,18 +13,29 @@ SCENARIOS_DIR = ROOT / "data" / "scenarios"
 PROFILES_DIR = ROOT / "configs" / "profiles"
 
 
-def run_script(script_name: str, timeout: int = 180) -> tuple[bool, str]:
+def run_script(
+    script_name: str, timeout: int = 180, env: dict[str, str] | None = None
+) -> tuple[bool, str]:
     script_path = SCRIPTS_DIR / script_name
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
+    merged_env = dict(os.environ)
+    if env:
+        merged_env.update(env)
     proc = subprocess.run(
         ["sh", str(script_path)],
         cwd=str(ROOT),
         capture_output=True,
         text=True,
         timeout=timeout,
+        env=merged_env,
     )
     combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
     return proc.returncode == 0, combined
+
+
+def run_isolate(policy: str, timeout: int = 180) -> tuple[bool, str]:
+    """按所选邻核隔离口径重跑隔离激励并落地对应日志。"""
+    return run_script("run_isolate.sh", timeout=timeout, env={"WC_ISO_POLICY": policy})
 
 
 def read_run_log(filename: str) -> str:

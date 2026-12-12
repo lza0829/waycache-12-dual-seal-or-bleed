@@ -35,4 +35,11 @@
 // 下级慢存握手超时默认拍数上限
 `define WC_WATCHDOG_LIMIT 16'd64
 
+// 邻核故障隔离口径：邻核密封保留本核戳记，邻核被串清零本核戳记
+`define WC_ISO_SEAL    1'b0
+`define WC_ISO_BLEED   1'b1
+
+// 旁听戳记台账深度（命中戳记与黄金主存对读痕迹共用）
+`define WC_STAMP_DEPTH 16
+
 `endif

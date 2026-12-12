@@ -1,8 +1,8 @@
-"""十二页观测工作台视图组装：严格输出结构化字段，杜绝原始数据直出。"""
+"""观测工作台视图组装：严格输出结构化字段，杜绝原始数据直出。"""
 
 from __future__ import annotations
 
-from harness import log_parser, runner, synth_report
+from harness import iso_report, log_parser, policy, runner, synth_report
 
 
 def _ensure_log(script_name: str, log_name: str, force_run: bool = False) -> tuple[bool, str]:
@@ -21,6 +21,7 @@ def overview_view() -> dict:
         if ln.strip()
     ]
     profiles = runner.list_profiles()
+    active_policy = policy.read_active()
     basic_log = runner.read_run_log("basic.log")
     synth_log = runner.read_run_log("synth.log")
     synth_info = synth_report.parse_synth_log(synth_log) if synth_log else None
@@ -42,11 +43,17 @@ def overview_view() -> dict:
                 "value": "零锁存通过" if synth_ok else ("未运行" if synth_ok is None else "发现异常"),
                 "tone": "ok" if synth_ok else ("neutral" if synth_ok is None else "bad"),
             },
+            {
+                "label": "邻核隔离口径",
+                "value": policy.POLICIES[active_policy]["name"],
+                "tone": "accent",
+            },
         ],
         "highlights": [
             "地址空间采用十四位字地址：高八位作标记，中间四位选组号，低两位定位行内字偏移。",
             "写命中默认采用写回策略并置位脏标志，缺失淘汰脏行时先经四字写回缓冲落盘再回填。",
             "所有仿真激励均配套黄金参考主存，终局冲刷后逐字核对主存真值，并由综合净查把关零锁存器。",
+            f"当前邻核隔离口径为「{policy.POLICIES[active_policy]['name']}」：{policy.POLICIES[active_policy]['desc']}。",
         ],
         "table": {
             "headers": ["编号", "场景轨迹名称", "验证维度"],
@@ -343,22 +350,146 @@ def dual_view(force_run: bool = False) -> dict:
     for idx, e in enumerate(b_events, 1):
         rows.append(["通道乙", str(idx), log_parser.OP_LABELS.get(e.get("op", ""), e.get("op", "")), e.get("addr", ""), "命中" if e.get("hit") == "1" else "缺失", e.get("rdata", "")])
 
+    active_policy = policy.read_active()
     return {
         "title": "双核隔墙",
-        "subtitle": "双通道并行访问相同组号与地址，校验标记、数据载荷与写回计数完全隔离",
+        "subtitle": "双通道并行访问相同组号与地址，校验标记、数据载荷、写回计数与两侧旁听私有戳记完全隔离",
         "status": "pass" if ok else "fail",
         "metrics": [
             {"label": "隔离结论", "value": "双通道零串扰" if ok else "发现串扰", "tone": "ok" if ok else "bad"},
             {"label": "通道甲缺失/写回", "value": f"{summary.get('a_miss', '0')} / {summary.get('a_wb', '0')}", "tone": "accent"},
             {"label": "通道乙缺失/写回", "value": f"{summary.get('b_miss', '0')} / {summary.get('b_wb', '0')}", "tone": "ok"},
+            {"label": "两侧戳记条数", "value": f"甲 {summary.get('a_stamp', '0')} · 乙 {summary.get('b_stamp', '0')}", "tone": "neutral"},
+            {"label": "当前口径", "value": policy.POLICIES[active_policy]["name"], "tone": "neutral"},
             {"label": "偏差计数", "value": summary.get("errors", "0"), "tone": "ok" if summary.get("errors", "0") == "0" else "bad"},
         ],
         "highlights": [
             "通道甲与通道乙同时向组四地址 0x0010 写入不同数据，各自独立维护标记与脏位。",
             "通道甲随后连续写入同组新标记触发三路冲突写回，通道乙再次读出 0x0010 依旧直接命中且写回计数为零。",
+            "双核皆净时两侧旁听私有戳记各自独立记账，摘要彼此分开可读，绝不混写成同一串。",
         ],
         "table": {
             "headers": ["通道", "步序", "操作", "字地址", "结果", "读出字"],
+            "rows": rows,
+        },
+    }
+
+
+def isolate_view(force_run: bool = False, active_policy: str | None = None) -> dict:
+    """邻核隔离口径观测：乙核戳记去留、两侧核计数、联检终评与主存旁听痕迹四处紧扣所选口径。"""
+    chosen = iso_report.normalize_policy(active_policy or policy.read_active())
+    log = runner.read_run_log("isolate.log")
+    cases = iso_report.parse_cases(log)
+    # 日志缺失或未覆盖当前口径时，按当前口径现场重跑一次，保证观测紧扣所选规则。
+    if force_run or not cases or not iso_report.cases_for_policy(cases, chosen):
+        ok, _ = runner.run_isolate(chosen)
+        log = runner.read_run_log("isolate.log")
+        cases = iso_report.parse_cases(log)
+    else:
+        ok = "SIM_PASS" in log
+    threads = iso_report.parse_threads(log)
+    summary = iso_report.parse_summary(log)
+    views = [iso_report.case_view(c) for c in cases]
+    anchored = [v for v in views if v["policy"] == iso_report.policy_code(chosen)]
+
+    sample_order = {"0": 0, "1": 1, "2": 2, "3": 3}
+    main_rows = []
+    for v in sorted(anchored, key=lambda x: (x["is_restart"], sample_order.get(x["ctx"], 9))):
+        stamp_txt = f"{v['stamp_before']} → {v['stamp_after']}"
+        gold_txt = f"{v['gold_before']} → {v['gold_after']}"
+        sample_label = ("冷启重跑 · " if v["is_restart"] else "") + v["ctx_label"]
+        main_rows.append([
+            sample_label,
+            v["dir_label"],
+            v["policy_label"],
+            "命中" if v["stamp_before"] > 0 else "空集",
+            stamp_txt,
+            v["stamp_fate"],
+            gold_txt,
+            v["gold_verdict"],
+            v["stamp_verdict"],
+            "通过" if v["result"] == "pass" else "未通过",
+        ])
+
+    holds = iso_report.policy_holds(cases, chosen)
+    restart_views = [v for v in anchored if v["is_restart"]]
+    anchor_ok = bool(restart_views) and all(v["result"] == "pass" for v in restart_views)
+    thread_ok = (threads.get("a_err", "0") == "0") and (threads.get("b_err", "0") == "0")
+
+    # 四处紧扣：戳记去留 / 两侧核计数 / 联检终评 / 主存旁听痕迹
+    ledger_rows = []
+    for v in anchored:
+        ledger_rows.append([
+            ("冷启重跑 · " if v["is_restart"] else "") + v["ctx_label"],
+            f"甲 {v['a_digest']} · 乙 {v['b_digest']}",
+            f"甲旁听 {v['a_bleed']} · 乙旁听 {v['b_bleed']}",
+            "保留" if v["gold_after"] == v["gold_before"] else ("被串清零" if v["gold_after"] == 0 else "异常"),
+            "密封旁路已挡住" if v["victim_seal"] == "1" else "口径无需挡写",
+            f"{v['drop']} 条",
+        ])
+
+    final_ok = ok and holds and anchor_ok and thread_ok
+    return {
+        "title": "邻核隔离口径",
+        "subtitle": "甲核故障告警下乙核命中戳记去留：邻核密封原样保留，邻核被串清零同步清空，冷启动后终评仍锚定同一口径",
+        "status": "pass" if final_ok else "fail",
+        "active_policy": chosen,
+        "metrics": [
+            {"label": "当前口径", "value": iso_report.policy_label(chosen), "tone": "accent"},
+            {"label": "隔离结论", "value": "口径全程贯通" if holds else "口径未贯通", "tone": "ok" if holds else "bad"},
+            {"label": "冷启动锚定", "value": "仍锚定同口径" if anchor_ok else "锚定漂移", "tone": "ok" if anchor_ok else "bad"},
+            {"label": "并行核验线程", "value": "双线程零偏差" if thread_ok else "线程发现混写", "tone": "ok" if thread_ok else "bad"},
+            {"label": "样本通过", "value": f"{summary.get('pass', '0')} / {summary.get('cases', '0')}", "tone": "neutral"},
+        ],
+        "highlights": [
+            "邻核密封口径下，甲核故障期间乙核在双路命中页上的命中戳记与联检终评状态维持故障前原状，黄金主存对读中乙核记录不被连带打灭。",
+            "邻核被串清零口径下，乙核命中戳记同步清空为空集，黄金主存对读如实反映被串清空结果，联检终评体现被串状态。",
+            "双核各自干净无故障时，两侧旁听私有戳记始终彼此分开可读，口径选择不改变既有隔离规矩。",
+            "高频忙碌期、低频空闲期与慢存回填半途三档故障样本 + 双核皆净对照全程贯通；口径翻转后忙碌期与空闲期两份样本的保留/清零结果整套互换。",
+        ],
+        "table": {
+            "headers": ["样本", "故障方向", "隔离口径", "故障前戳记", "戳记去留", "去留判定", "黄金对读痕迹", "痕迹判定", "终评", "结果"],
+            "rows": main_rows,
+        },
+        "secondary_table": {
+            "headers": ["样本", "两侧戳记摘要", "两侧旁听状态", "主存旁听痕迹", "密封旁路钩", "被串丢弃"],
+            "rows": ledger_rows,
+        },
+    }
+
+
+def policy_view() -> dict:
+    """隔离口径选择页：展示两套互斥口径并给出当前生效项。"""
+    active = policy.read_active()
+    rows = []
+    for key, info in policy.POLICIES.items():
+        rows.append([
+            info["code"],
+            info["name"],
+            info["desc"],
+            "生效中" if key == active else "备选",
+        ])
+    return {
+        "title": "隔离口径选择",
+        "subtitle": "邻核故障期间本核命中戳记去留的两套互斥口径，选择后冷启动仍锚定同一套规则",
+        "status": "pass",
+        "active_policy": active,
+        "metrics": [
+            {"label": "当前口径", "value": policy.POLICIES[active]["name"], "tone": "accent"},
+            {"label": "口径数量", "value": f"{len(policy.POLICIES)} 套", "tone": "neutral"},
+            {"label": "互斥关系", "value": "保留 / 清零相反", "tone": "ok"},
+        ],
+        "highlights": [
+            "邻核密封与邻核被串清零对乙核命中戳记的处置截然相反，同一份样本下必须二选一。",
+            "翻转口径后高频忙碌期与低频空闲期两份样本的保留或清零结果整套互换。",
+        ],
+        "policy_choices": [
+            {"key": key, "code": info["code"], "name": info["name"], "desc": info["desc"],
+             "active": key == active}
+            for key, info in policy.POLICIES.items()
+        ],
+        "table": {
+            "headers": ["配置代号", "口径名称", "行为说明", "当前状态"],
             "rows": rows,
         },
     }
@@ -372,6 +503,7 @@ def batch_view(force_run: bool = False) -> dict:
         ("按址失效与全片冲刷", "run_maint.sh", "maint.log"),
         ("总线异常与超时守望", "run_watchdog.sh", "watchdog.log"),
         ("双通道并行隔离对照", "run_dual.sh", "dual.log"),
+        ("邻核故障旁听隔离", "run_isolate.sh", "isolate.log"),
     ]
     rows = []
     pass_cnt = 0
@@ -386,7 +518,7 @@ def batch_view(force_run: bool = False) -> dict:
     all_ok = pass_cnt == len(suites)
     return {
         "title": "成批轨检",
-        "subtitle": "六套硬件激励成批核验结果汇总，任意单项失手即标红整批结论",
+        "subtitle": "七套硬件激励成批核验结果汇总，任意单项失手即标红整批结论",
         "status": "pass" if all_ok else "fail",
         "metrics": [
             {"label": "整批结论", "value": "全套通过" if all_ok else "存在未过项", "tone": "ok" if all_ok else "bad"},
@@ -394,8 +526,8 @@ def batch_view(force_run: bool = False) -> dict:
             {"label": "黄金主存核对", "value": "一致" if all_ok else "待复核", "tone": "ok" if all_ok else "bad"},
         ],
         "highlights": [
-            "成批轨检覆盖冷启查表、冲突写回、可调延迟突发、维护清行、总线守望及双通道隔离六条硬件主链。",
-            "每次点击重新核验均会在容器内现场重新编译并执行全部六套硬件激励。",
+            "成批轨检覆盖冷启查表、冲突写回、可调延迟突发、维护清行、总线守望、双通道隔离及邻核故障旁听隔离七条硬件主链。",
+            "每次点击重新核验均会在容器内现场重新编译并执行全部七套硬件激励。",
         ],
         "table": {
             "headers": ["编号", "检验套件", "执行脚本", "状态", "摘要"],
@@ -465,30 +597,35 @@ def verdict_view(force_run: bool = False) -> dict:
 
     batch = batch_view(force_run=False)
     synth = synth_view(force_run=False)
+    isolate = isolate_view(force_run=False)
     prof_ok, _ = runner.run_script("check_profiles.sh")
 
     batch_ok = batch["status"] == "pass"
     synth_ok = synth["status"] == "pass"
-    final_ok = batch_ok and synth_ok and prof_ok and (all_ok is not False)
+    isolate_ok = isolate["status"] == "pass"
+    final_ok = batch_ok and synth_ok and isolate_ok and prof_ok and (all_ok is not False)
 
     rows = [
-        ["01", "六套黄金主存仿真激励", "覆盖读写、替换、突发回填、维护、守望与双通道隔离", "通过" if batch_ok else "未通过"],
+        ["01", "七套黄金主存仿真激励", "覆盖读写、替换、突发回填、维护、守望、双通道隔离与邻核故障旁听", "通过" if batch_ok else "未通过"],
         ["02", "可综合零锁存器净查", "全核心模块层级综合，零隐含锁存器且零组合环路", "通过" if synth_ok else "未通过"],
-        ["03", "微架构配置方案完整性", "二十四组架构方案目录与基线配置齐备", "通过" if prof_ok else "未通过"],
+        ["03", "邻核隔离口径贯通", "戳记去留、两侧核计数、联检终评与主存旁听痕迹紧扣所选口径", "通过" if isolate_ok else "未通过"],
+        ["04", "微架构配置方案完整性", "二十四组架构方案目录与基线配置齐备", "通过" if prof_ok else "未通过"],
     ]
 
     return {
         "title": "联检终评",
-        "subtitle": "同步验证波形仿真、黄金主存一致性与综合零锁存三项硬指标",
+        "subtitle": "同步验证波形仿真、黄金主存一致性、邻核隔离口径与综合零锁存四项硬指标",
         "status": "pass" if final_ok else "fail",
         "metrics": [
             {"label": "终评结论", "value": "全项达标" if final_ok else "尚有缺口", "tone": "ok" if final_ok else "bad"},
-            {"label": "仿真检验", "value": "6/6 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
+            {"label": "仿真检验", "value": "7/7 通过" if batch_ok else "未全过", "tone": "ok" if batch_ok else "bad"},
+            {"label": "隔离口径", "value": isolate["metrics"][0]["value"], "tone": "ok" if isolate_ok else "bad"},
             {"label": "综合净查", "value": "零锁存" if synth_ok else "未通过", "tone": "ok" if synth_ok else "bad"},
             {"label": "配置方案", "value": "24 组就绪" if prof_ok else "缺失", "tone": "ok" if prof_ok else "bad"},
         ],
         "highlights": [
-            "联检终评同时要求全部仿真激励通过、黄金主存零误差、逻辑综合零锁存器与配置目录完整，缺一不可。",
+            "联检终评同时要求全部仿真激励通过、黄金主存零误差、邻核隔离口径全程贯通、逻辑综合零锁存器与配置目录完整，缺一不可。",
+            "邻核隔离口径与综合零锁存为两道互相独立核验的门禁：前者核对戳记去留与旁听痕迹，后者核对可综合性。",
             "点击上方“一键全量联检”可现场重跑全套仿真与综合流程并刷新所有页面数据。",
         ],
         "table": {

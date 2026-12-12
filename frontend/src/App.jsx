@@ -21,6 +21,13 @@ const NAV_GROUPS = [
     ],
   },
   {
+    group: "邻核隔离口径",
+    items: [
+      { to: "/isolate", label: "邻核隔离" },
+      { to: "/policy", label: "口径选择" },
+    ],
+  },
+  {
     group: "校验与综合",
     items: [
       { to: "/batch", label: "成批轨检" },
@@ -53,13 +60,22 @@ function safeText(val) {
 }
 
 function cellBadgeClass(text) {
-  if (text === "通过" || text === "合规" || text === "命中" || text === "全套通过" || text === "正常返回" || text === "已清除") {
+  if (
+    text === "通过" || text === "合规" || text === "命中" || text === "全套通过" || text === "正常返回" ||
+    text === "已清除" || text === "保留" || text === "原样保留" || text === "各自保留"
+  ) {
     return "cell-pill tone-ok";
   }
-  if (text === "未通过" || text === "异常" || text === "报错返回" || text === "超时触发" || text === "已锁存") {
+  if (
+    text === "未通过" || text === "异常" || text === "报错返回" || text === "超时触发" || text === "已锁存" ||
+    text === "意外丢失" || text === "残留未清" || text === "口径未贯通"
+  ) {
     return "cell-pill tone-bad";
   }
-  if (text === "缺失回填" || text === "缺失触发替换" || text === "整行回填" || text === "缺失") {
+  if (
+    text === "缺失回填" || text === "缺失触发替换" || text === "整行回填" || text === "缺失" ||
+    text === "清零" || text === "清空为空集" || text === "如实清空"
+  ) {
     return "cell-pill tone-warn";
   }
   return "";
@@ -386,6 +402,114 @@ function DecodePage() {
   );
 }
 
+function PolicyPage() {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const navigate = useNavigate();
+
+  const load = useCallback(async () => {
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await requestView("/api/policy", "GET");
+      setData(res);
+    } catch (e) {
+      setErr(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const choose = async (key) => {
+    setBusy(true);
+    setErr("");
+    try {
+      const res = await requestView(`/api/policy?policy=${encodeURIComponent(key)}`, "POST");
+      setData(res);
+    } catch (e) {
+      setErr(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const choices = Array.isArray(data?.policy_choices) ? data.policy_choices : [];
+
+  return (
+    <article className="workspace-sheet">
+      <div className="sheet-header">
+        <div>
+          <div className="sheet-title-row">
+            <h2>{safeText(data?.title || "隔离口径选择")}</h2>
+            <StatusBanner status={data?.status} busy={busy} />
+          </div>
+          <p className="sheet-subtitle">{safeText(data?.subtitle || "选择邻核故障期间本核命中戳记的去留口径")}</p>
+        </div>
+        <div className="sheet-actions">
+          <button type="button" className="btn-ghost" disabled={busy} onClick={load}>
+            刷新视图
+          </button>
+          <button type="button" className="btn-primary" disabled={busy} onClick={() => navigate("/isolate")}>
+            查看邻核隔离
+          </button>
+        </div>
+      </div>
+
+      {err && <div className="error-strip">{safeText(err)}</div>}
+
+      {Array.isArray(data?.metrics) && data.metrics.length > 0 && (
+        <div className="metric-grid">
+          {data.metrics.map((m, idx) => (
+            <div key={idx} className={`metric-tile tone-${m.tone || "neutral"}`}>
+              <span className="metric-label">{safeText(m.label)}</span>
+              <strong className="metric-value">{safeText(m.value)}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="policy-grid">
+        {choices.map((c) => (
+          <div key={c.key} className={`policy-card${c.active ? " active" : ""}`}>
+            <div className="policy-card-head">
+              <span className="policy-code">{safeText(c.code)}</span>
+              {c.active ? <span className="status-tag tone-ok">生效中</span> : <span className="status-tag tone-neutral">备选</span>}
+            </div>
+            <h3>{safeText(c.name)}</h3>
+            <p>{safeText(c.desc)}</p>
+            <button
+              type="button"
+              className={c.active ? "btn-ghost" : "btn-primary"}
+              disabled={busy || c.active}
+              onClick={() => choose(c.key)}
+            >
+              {c.active ? "当前口径" : "切换到此口径"}
+            </button>
+          </div>
+        ))}
+      </div>
+
+      {Array.isArray(data?.highlights) && data.highlights.length > 0 && (
+        <div className="highlights-card">
+          <span className="highlights-tag">口径要点</span>
+          <ul>
+            {data.highlights.map((line, i) => (
+              <li key={i}>{safeText(line)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      <DataTable title="口径明细" table={data?.table} />
+    </article>
+  );
+}
+
 export default function App() {
   const navigate = useNavigate();
 
@@ -475,7 +599,19 @@ export default function App() {
           <Route path="/maint" element={<ViewPage endpoint="/api/maint" title="清行冲刷" runLabel="运行维护冲刷验证" />} />
           <Route path="/watchdog" element={<ViewPage endpoint="/api/watchdog" title="总线守望" runLabel="运行异常守望验证" />} />
           <Route path="/dual" element={<ViewPage endpoint="/api/dual" title="双核隔墙" runLabel="运行双通道隔离验证" />} />
-          <Route path="/batch" element={<ViewPage endpoint="/api/batch" title="成批轨检" runLabel="重跑全部六套激励" />} />
+          <Route
+            path="/isolate"
+            element={
+              <ViewPage
+                endpoint="/api/isolate"
+                title="邻核隔离"
+                runLabel="重跑邻核隔离样本"
+                secondaryTitle="两侧戳记与主存旁听痕迹对照"
+              />
+            }
+          />
+          <Route path="/policy" element={<PolicyPage />} />
+          <Route path="/batch" element={<ViewPage endpoint="/api/batch" title="成批轨检" runLabel="重跑全部七套激励" />} />
           <Route path="/waves" element={<ViewPage endpoint="/api/waves" title="时序采样" runLabel="重新采样仿真波形" />} />
           <Route path="/synth" element={<ViewPage endpoint="/api/synth" title="综合净查" runLabel="执行逻辑综合净查" />} />
           <Route path="/verdict" element={<ViewPage endpoint="/api/verdict" title="联检终评" runLabel="一键全量联检" />} />
